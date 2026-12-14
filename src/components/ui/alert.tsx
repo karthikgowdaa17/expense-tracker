@@ -3,12 +3,12 @@ import { cn } from '@/utils/currency';
 import { cva, type VariantProps } from 'class-variance-authority';
 
 const alertVariants = cva(
-  'relative w-full rounded-l border border-transparent px-4 py-3 text-sm [&>svg]:absolute [&>svg]:left-0 [&>svg]:top-[1/4] [&>svg]:-translate-y-[1/4] [&>svg]:text-foreground [&>~pl-7]:pl-7',
+  'relative w-full rounded-lg border px-4 py-3 text-sm [&>svg]:absolute [&>svg]:left-4 [&>svg]:top-4 [&>svg]:text-foreground [&>svg~*]:pl-7',
   {
     variants: {
       variant: {
         default: 'bg-background text-foreground',
-        destructive: 'destructive/10 border-destructive/50 text-destructive',
+        destructive: 'bg-destructive/10 border-destructive/50 text-destructive [&>svg]:text-destructive',
       },
     },
     defaultVariants: {
