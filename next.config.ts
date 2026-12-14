@@ -3,6 +3,8 @@ import withPWA from "next-pwa";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // The libsql client loads a native SQLite binary for local files; keep it out of the bundle.
+  serverExternalPackages: ['@libsql/client', 'libsql'],
   experimental: {
     optimizePackageImports: ['lucide-react', '@radix-ui/react-icons'],
   },

@@ -1,12 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { jwtVerify } from 'jose';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
-const secretKey = new TextEncoder().encode(JWT_SECRET);
+import { getJwtSecret } from '@/lib/jwt-secret';
 
 async function verifyToken(token: string): Promise<{ sub: string; email: string } | null> {
   try {
-    const { payload } = await jwtVerify(token, secretKey);
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(getJwtSecret()));
     return { sub: payload.sub as string, email: payload.email as string };
   } catch {
     return null;
