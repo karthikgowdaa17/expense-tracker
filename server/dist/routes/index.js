@@ -246,53 +246,52 @@ export async function handleTransactions(req, res) {
     if (!userId)
         return sendJson(res, 401, { error: 'Authentication required' });
     const url = new URL(req.url, `http://${req.headers.host}`);
-    if (req.method === 'GET' && url.pathname === '/api/transactions') {
+    const parseTransactionFilters = () => ({
+        dateFrom: url.searchParams.get('dateFrom') || undefined,
+        dateTo: url.searchParams.get('dateTo') || undefined,
+        type: url.searchParams.get('type') || undefined,
+        category: url.searchParams.get('category') || undefined,
+        paymentMethod: url.searchParams.get('paymentMethod') || undefined,
+        account: url.searchParams.get('account') || undefined,
+        accountId: url.searchParams.get('accountId') || undefined,
+        search: url.searchParams.get('search') || undefined,
+        limit: url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit'), 10) : undefined,
+        offset: url.searchParams.get('offset') ? parseInt(url.searchParams.get('offset'), 10) : undefined,
+    });
+    if (req.method === 'GET' && url.pathname === '/api/transactions/export') {
         // Export: CSV or PDF
         const format = url.searchParams.get('format') || 'csv';
-        if (format === 'csv' || format === 'pdf') {
-            const filters = {
-                dateFrom: url.searchParams.get('dateFrom') || undefined,
-                dateTo: url.searchParams.get('dateTo') || undefined,
-                type: url.searchParams.get('type') || undefined,
-                category: url.searchParams.get('category') || undefined,
-                paymentMethod: url.searchParams.get('paymentMethod') || undefined,
-                account: url.searchParams.get('account') || undefined,
-                accountId: url.searchParams.get('accountId') || undefined,
-                search: url.searchParams.get('search') || undefined,
-                limit: url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit'), 10) : undefined,
-                offset: url.searchParams.get('offset') ? parseInt(url.searchParams.get('offset'), 10) : undefined,
-            };
-            const list = transactionsRepository.listByUser(userId, filters);
-            const header = 'date,type,amount,category,description,payment_method,account,transfer_direction,notes\n';
-            const rows = list.map(t => `${t.date},${t.type},${t.amount},"${t.category}","${t.description}",${t.payment_method},"${t.account}",${t.transfer_direction ?? ''},"${t.notes ?? ''}"`).join('\n');
-            if (format === 'csv') {
-                res.writeHead(200, {
-                    'Content-Type': 'text/csv',
-                    'Content-Disposition': `attachment; filename="transactions-${new Date().toISOString().split('T')[0]}.csv"`,
-                });
-                res.end(header + rows);
-                return;
-            }
-            // PDF placeholder: client renders CSV data via pdfjs-dist
+        if (format !== 'csv' && format !== 'pdf') {
+            return sendJson(res, 400, { error: 'Unsupported export format' });
+        }
+        const list = transactionsRepository.listByUser(userId, parseTransactionFilters());
+        const csvField = (value) => {
+            const str = value === null || value === undefined ? '' : String(value);
+            return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+        };
+        const header = 'date,type,amount,category,description,payment_method,account,transfer_direction,notes\n';
+        const rows = list.map(t => [t.date, t.type, t.amount, t.category, t.description, t.payment_method, t.account, t.transfer_direction, t.notes]
+            .map(csvField)
+            .join(',')).join('\n');
+        const filename = `transactions-${new Date().toISOString().split('T')[0]}`;
+        if (format === 'csv') {
             res.writeHead(200, {
-                'Content-Type': 'application/pdf',
-                'Content-Disposition': `attachment; filename="transactions-${new Date().toISOString().split('T')[0]}.pdf"`,
+                'Content-Type': 'text/csv',
+                'Content-Disposition': `attachment; filename="${filename}.csv"`,
             });
             res.end(header + rows);
             return;
         }
-        const filters = {
-            dateFrom: url.searchParams.get('dateFrom') || undefined,
-            dateTo: url.searchParams.get('dateTo') || undefined,
-            type: url.searchParams.get('type') || undefined,
-            category: url.searchParams.get('category') || undefined,
-            paymentMethod: url.searchParams.get('paymentMethod') || undefined,
-            account: url.searchParams.get('account') || undefined,
-            accountId: url.searchParams.get('accountId') || undefined,
-            search: url.searchParams.get('search') || undefined,
-            limit: url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit'), 10) : undefined,
-            offset: url.searchParams.get('offset') ? parseInt(url.searchParams.get('offset'), 10) : undefined,
-        };
+        // PDF placeholder: client renders CSV data via pdfjs-dist
+        res.writeHead(200, {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `attachment; filename="${filename}.pdf"`,
+        });
+        res.end(header + rows);
+        return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/transactions') {
+        const filters = parseTransactionFilters();
         const list = transactionsRepository.listByUser(userId, filters);
         return sendJson(res, 200, list);
     }
