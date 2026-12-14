@@ -1,4 +1,5 @@
 import 'server-only';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client, type InStatement, type InValue, type ResultSet } from '@libsql/client';
 import { migrations } from './migrations';
@@ -8,13 +9,14 @@ import { migrations } from './migrations';
  *
  * - Production (Vercel): set TURSO_DATABASE_URL (libsql://...) and TURSO_AUTH_TOKEN.
  * - Local development: with no TURSO_DATABASE_URL, the existing SQLite file at
- *   server/data/expense-tracker.db is used, so local data carries over.
+ *   server/data/expense-tracker.db is used (created on first run; git-ignored).
  *
  * The API mirrors the small subset of better-sqlite3 the repositories used
  * (prepare().get/all/run), but every call is async.
  */
 
-const LOCAL_DB_URL = `file:${path.join(process.cwd(), 'server', 'data', 'expense-tracker.db')}`;
+const LOCAL_DB_DIR = path.join(process.cwd(), 'server', 'data');
+const LOCAL_DB_URL = `file:${path.join(LOCAL_DB_DIR, 'expense-tracker.db')}`;
 
 let client: Client | null = null;
 let readyPromise: Promise<void> | null = null;
@@ -25,6 +27,8 @@ function getClient(): Client {
     if (!process.env.TURSO_DATABASE_URL && process.env.VERCEL) {
       throw new Error('TURSO_DATABASE_URL is not set. Add it in the Vercel project environment variables.');
     }
+    // The local database is git-ignored, so a fresh clone has no data folder yet.
+    if (!process.env.TURSO_DATABASE_URL) fs.mkdirSync(LOCAL_DB_DIR, { recursive: true });
     client = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN || undefined });
   }
   return client;

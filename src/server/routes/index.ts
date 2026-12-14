@@ -118,10 +118,21 @@ function sendJson(res: ServerResponse, status: number, body: any) {
 function validate(schema: any, data: any) {
   const result = schema.safeParse(data);
   if (!result.success) {
-    const msg = result.error.errors.map((e: any) => `${e.path.join('.')}: ${e.message}`).join('; ');
+    const msg = result.error.issues.map((e: any) => `${e.path.join('.')}: ${e.message}`).join('; ');
     throw new ValidationError(msg);
   }
   return result.data;
+}
+
+/**
+ * Validate a partial update. Zod fills `.default()` values even inside
+ * `.partial()`, which would silently reset fields the client did not send
+ * (e.g. re-activating a paused recurring item), so keep only the sent keys.
+ */
+function validatePartial(schema: any, data: any): Record<string, any> {
+  const parsed = validate(schema.partial(), data);
+  const sent = data && typeof data === 'object' ? data : {};
+  return Object.fromEntries(Object.entries(parsed).filter(([key]) => key in sent));
 }
 
 export async function handleProfiles(req: IncomingMessage, res: ServerResponse) {
@@ -170,7 +181,7 @@ export async function handleCategories(req: IncomingMessage, res: ServerResponse
   const id = url.pathname.split('/').pop();
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/categories/')) {
     const body = await readBody(req);
-    const data = validate(categorySchema.partial(), body);
+    const data = validatePartial(categorySchema, body);
     const updated = await categoriesRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'category.updated', payload: updated });
@@ -219,7 +230,7 @@ export async function handleAccounts(req: IncomingMessage, res: ServerResponse) 
       await db.prepare('UPDATE transactions SET account_id = ?, account = ?, updated_at = ? WHERE user_id = ? AND account_id = ?')
         .run(target.id, target.name, new Date().toISOString(), userId, id);
     }
-    const data = validate(accountSchema.partial(), body);
+    const data = validatePartial(accountSchema, body);
     const updated = await accountsRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'account.updated', payload: updated });
@@ -358,7 +369,7 @@ export async function handleTransactions(req: IncomingMessage, res: ServerRespon
   const id = url.pathname.split('/').pop();
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/transactions/')) {
     const body = await readBody(req);
-    const data = validate(transactionSchema.partial(), body);
+    const data = validatePartial(transactionSchema, body);
     if (data.account_id && !await accountsRepository.getByIdForUser(data.account_id, userId)) {
       return sendJson(res, 400, { error: 'Invalid account_id' });
     }
@@ -420,7 +431,7 @@ export async function handleBudgets(req: IncomingMessage, res: ServerResponse) {
   const id = url.pathname.split('/').pop();
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/budgets/')) {
     const body = await readBody(req);
-    const data = validate(budgetSchema.partial(), body);
+    const data = validatePartial(budgetSchema, body);
     const updated = await budgetsRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'budget.updated', payload: updated });
@@ -453,7 +464,7 @@ export async function handleRecurring(req: IncomingMessage, res: ServerResponse)
   const id = url.pathname.split('/').pop();
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/recurring/')) {
     const body = await readBody(req);
-    const data = validate(recurringTransactionSchema.partial(), body);
+    const data = validatePartial(recurringTransactionSchema, body);
     const updated = await recurringTransactionsRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'recurring_transaction.updated', payload: updated });

@@ -43,6 +43,16 @@ next-env.d.ts
 # logs
 *.log
 
-# local SQLite databases created during development
-# (server/data/expense-tracker.db is still tracked from before; see README)
+# local SQLite databases created during development (contain personal data)
+server/data/
+*.db
+*.db-shm
+*.db-wal
 *.db-journal
+*.sqlite
+
+# bank/UPI statement exports used for imports (personal financial data)
+*statement*.json
+*statement*.pdf
+*statement*.csv
+phonepe_*.json

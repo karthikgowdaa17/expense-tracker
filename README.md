@@ -77,7 +77,7 @@ src/
 │  └─ date.ts               # Fiscal‑year, range utilities
 └─ types/
    └─ index.ts              # Shared TypeScript interfaces
-server/data/               # Local development database (SQLite)
+server/data/               # Local development database (SQLite, git-ignored)
 supabase/                  # Old Supabase schema (no longer used)
 ```
 
@@ -150,7 +150,7 @@ the current command. Use `server/data/expense-tracker.db` as the source.
 ## Author
 
 **Karthik Gowda**  
-🔗 [GitHub](https://github.com/karthikgowda) · [LinkedIn](https://linkedin.com/in/karthikgowda)
+🔗 [GitHub](https://github.com/karthikgowdaa17)
 
 ---
 

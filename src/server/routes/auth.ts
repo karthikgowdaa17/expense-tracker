@@ -51,7 +51,7 @@ function sendJson(res: ServerResponse, status: number, body: any) {
 function validate(schema: any, data: any) {
   const result = schema.safeParse(data);
   if (!result.success) {
-    const msg = result.error.errors.map((e: any) => `${e.path.join('.')}: ${e.message}`).join('; ');
+    const msg = result.error.issues.map((e: any) => `${e.path.join('.')}: ${e.message}`).join('; ');
     throw new ValidationError(msg);
   }
   return result.data;
@@ -251,6 +251,9 @@ export async function authenticateRequest(req: IncomingMessage): Promise<User | 
 
 const PASSWORD_RESET_EXPIRY_HOURS = 1;
 const EMAIL_VERIFICATION_EXPIRY_HOURS = 24;
+// Reset/verification tokens are returned in API responses only during local
+// development (no email provider yet). Production never exposes them.
+const EXPOSE_DEV_TOKENS = process.env.NODE_ENV !== 'production' && !process.env.VERCEL;
 
 function generateRawToken(): string {
   return randomBytes(32).toString('hex');
@@ -277,14 +280,12 @@ export async function handleAuthForgotPassword(req: IncomingMessage, res: Server
   const expiresAt = new Date(Date.now() + PASSWORD_RESET_EXPIRY_HOURS * 60 * 60 * 1000).toISOString();
   await passwordResetTokensRepository.create(user.id, rawToken, expiresAt);
 
-  // TODO: Send email with reset link containing rawToken
-  // For now, return the token in response (dev only)
-  console.log(`[DEV] Password reset token for ${user.email}: ${rawToken}`);
-
-  sendJson(res, 200, { 
+  // TODO: Send email with reset link containing rawToken.
+  // Until email is wired up, expose the token only in local development.
+  // Never return or log it in production: anyone could reset any account.
+  sendJson(res, 200, {
     message: 'If the email exists, a password reset link has been sent',
-    // Dev only - remove in production
-    dev_token: rawToken 
+    ...(EXPOSE_DEV_TOKENS ? { dev_token: rawToken } : {}),
   });
 }
 
@@ -372,14 +373,10 @@ export async function handleAuthResendVerification(req: IncomingMessage, res: Se
   const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_EXPIRY_HOURS * 60 * 60 * 1000).toISOString();
   await emailVerificationTokensRepository.create(user.id, rawToken, expiresAt);
 
-  // TODO: Send email with verification link containing rawToken
-  // For now, return the token in response (dev only)
-  console.log(`[DEV] Email verification token for ${user.email}: ${rawToken}`);
-
-  sendJson(res, 200, { 
+  // TODO: Send email with verification link containing rawToken.
+  sendJson(res, 200, {
     message: 'If the email exists and is unverified, a verification link has been sent',
-    // Dev only - remove in production
-    dev_token: rawToken 
+    ...(EXPOSE_DEV_TOKENS ? { dev_token: rawToken } : {}),
   });
 }
 
