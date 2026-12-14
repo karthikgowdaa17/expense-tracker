@@ -1,6 +1,6 @@
-import { db } from '../persistence/db.js';
-import type { AccountInput } from '../validation/schemas.js';
-import { v4 as uuidv4 } from 'uuid';
+import { db } from '../db';
+import type { AccountInput } from '../validation/schemas';
+import { randomUUID as uuidv4 } from 'node:crypto';
 
 function rowToAccount(row: any) {
   return {
@@ -25,79 +25,79 @@ const DEFAULT_ACCOUNTS: { name: string; type: string }[] = [
 ];
 
 export const accountsRepository = {
-  listByUser(userId: string) {
-    const rows = db.prepare('SELECT * FROM accounts WHERE user_id = ? ORDER BY created_at').all(userId) as any[];
+  async listByUser(userId: string) {
+    const rows = await db.prepare('SELECT * FROM accounts WHERE user_id = ? ORDER BY created_at').all(userId) as any[];
     return rows.map(rowToAccount);
   },
-  getById(id: string) {
-    const row = db.prepare('SELECT * FROM accounts WHERE id = ?').get(id) as any | undefined;
+  async getById(id: string) {
+    const row = await db.prepare('SELECT * FROM accounts WHERE id = ?').get(id) as any | undefined;
     return row ? rowToAccount(row) : undefined;
   },
   /** Same as getById but proves the account belongs to the user. */
-  getByIdForUser(id: string, userId: string) {
-    const row = db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
+  async getByIdForUser(id: string, userId: string) {
+    const row = await db.prepare('SELECT * FROM accounts WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
     return row ? rowToAccount(row) : undefined;
   },
   /** Find an account by exact name (case-insensitive) for a user. */
-  findByName(userId: string, name: string) {
-    const row = db.prepare('SELECT * FROM accounts WHERE user_id = ? AND lower(name) = lower(?)').get(userId, name) as any | undefined;
+  async findByName(userId: string, name: string) {
+    const row = await db.prepare('SELECT * FROM accounts WHERE user_id = ? AND lower(name) = lower(?)').get(userId, name) as any | undefined;
     return row ? rowToAccount(row) : undefined;
   },
   /** Find a bank account by bank + last four digits of the account number. */
-  findByBankAndLast4(userId: string, bankName: string | null, last4: string | null) {
+  async findByBankAndLast4(userId: string, bankName: string | null, last4: string | null) {
     if (!last4) return undefined;
     let row: any;
     if (bankName) {
-      row = db.prepare(
+      row = await db.prepare(
         'SELECT * FROM accounts WHERE user_id = ? AND account_number_last4 = ? AND lower(bank_name) = lower(?)'
       ).get(userId, last4, bankName) as any | undefined;
       if (row) return rowToAccount(row);
     }
-    row = db.prepare(
+    row = await db.prepare(
       'SELECT * FROM accounts WHERE user_id = ? AND account_number_last4 = ?'
     ).get(userId, last4) as any | undefined;
     return row ? rowToAccount(row) : undefined;
   },
   /** Provision the same default accounts the app has always used, once per user. */
-  ensureDefaults(userId: string) {
+  async ensureDefaults(userId: string) {
     const now = new Date().toISOString();
     const stmt = db.prepare(
       'INSERT OR IGNORE INTO accounts (id, user_id, name, type, opening_balance, currency, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?)'
     );
     for (const acc of DEFAULT_ACCOUNTS) {
-      stmt.run(uuidv4(), userId, acc.name, acc.type, 'INR', now, now);
+      await stmt.run(uuidv4(), userId, acc.name, acc.type, 'INR', now, now);
     }
   },
-  create(userId: string, data: AccountInput) {
+  async create(userId: string, data: AccountInput) {
     const id = uuidv4();
     const now = new Date().toISOString();
     const stmt = db.prepare(`
       INSERT INTO accounts (id, user_id, name, type, bank_name, account_number_last4, opening_balance, currency, is_active, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stmt.run(
+    await stmt.run(
       id, userId, data.name, data.type,
       data.bank_name ?? null, data.account_number_last4 ?? null,
       data.opening_balance ?? 0, data.currency ?? 'INR', data.is_active ? 1 : 0, now, now
     );
-    return this.getById(id)!;
+    return (await this.getById(id))!;
   },
   /** Returns the existing account or creates it. Never duplicates per user. */
-  findOrCreate(userId: string, data: AccountInput) {
-    const byIdentity = this.findByBankAndLast4(userId, data.bank_name ?? null, data.account_number_last4 ?? null);
+  async findOrCreate(userId: string, data: AccountInput) {
+    const byIdentity = await this.findByBankAndLast4(userId, data.bank_name ?? null, data.account_number_last4 ?? null);
     if (byIdentity) return byIdentity;
-    const byName = this.findByName(userId, data.name);
+    const byName = await this.findByName(userId, data.name);
     if (byName) return byName;
     try {
-      return this.create(userId, data);
+      return await this.create(userId, data);
     } catch (err) {
       // UNIQUE(user_id, name) race – another request created it first
-      const existing = this.findByName(userId, data.name);
+      const existing = await this.findByName(userId, data.name);
       if (existing) return existing;
       throw err;
     }
   },
-  update(id: string, userId: string, data: Partial<AccountInput>) {
+  async update(id: string, userId: string, data: Partial<AccountInput>) {
     const sets: string[] = [];
     const params: any[] = [];
     if (data.name !== undefined) { sets.push('name = ?'); params.push(data.name); }
@@ -107,15 +107,15 @@ export const accountsRepository = {
     if (data.opening_balance !== undefined) { sets.push('opening_balance = ?'); params.push(data.opening_balance); }
     if (data.currency !== undefined) { sets.push('currency = ?'); params.push(data.currency); }
     if (data.is_active !== undefined) { sets.push('is_active = ?'); params.push(data.is_active ? 1 : 0); }
-    if (!sets.length) return this.getByIdForUser(id, userId);
+    if (!sets.length) return await this.getByIdForUser(id, userId);
     sets.push('updated_at = ?');
     params.push(new Date().toISOString());
     params.push(id, userId);
-    db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).run(...params);
-    return this.getByIdForUser(id, userId);
+    await db.prepare(`UPDATE accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).run(...params);
+    return await this.getByIdForUser(id, userId);
   },
-  delete(id: string, userId: string) {
-    const result = db.prepare('DELETE FROM accounts WHERE id = ? AND user_id = ?').run(id, userId);
+  async delete(id: string, userId: string) {
+    const result = await db.prepare('DELETE FROM accounts WHERE id = ? AND user_id = ?').run(id, userId);
     return result.changes > 0;
   },
 };
@@ -126,40 +126,43 @@ export const accountsRepository = {
  *  - reassign: transactions move to another account of the same user
  *  - delete:  transactions of the account are deleted explicitly by the caller's choice
  */
-export function deleteAccountSafely(
+export async function deleteAccountSafely(
   userId: string,
   accountId: string,
   mode: 'unassign' | 'reassign' | 'delete',
   reassignTo?: string,
-): { ok: boolean; affected: number; error?: string } {
-  const account = accountsRepository.getByIdForUser(accountId, userId);
+): Promise<{ ok: boolean; affected: number; error?: string }> {
+  const account = await accountsRepository.getByIdForUser(accountId, userId);
   if (!account) return { ok: false, affected: 0, error: 'not_found' };
 
+  const now = new Date().toISOString();
+  let txStatement: { sql: string; args: unknown[] };
   if (mode === 'reassign') {
     if (!reassignTo || reassignTo === accountId) return { ok: false, affected: 0, error: 'invalid_target' };
-    const target = accountsRepository.getByIdForUser(reassignTo, userId);
+    const target = await accountsRepository.getByIdForUser(reassignTo, userId);
     if (!target) return { ok: false, affected: 0, error: 'target_not_found' };
+    txStatement = {
+      sql: 'UPDATE transactions SET account_id = ?, account = ?, updated_at = ? WHERE user_id = ? AND account_id = ?',
+      args: [target.id, target.name, now, userId, accountId],
+    };
+  } else if (mode === 'delete') {
+    txStatement = {
+      sql: 'DELETE FROM transactions WHERE user_id = ? AND account_id = ?',
+      args: [userId, accountId],
+    };
+  } else {
+    // unassign: clear the FK, keep the legacy account label untouched
+    txStatement = {
+      sql: 'UPDATE transactions SET account_id = NULL, updated_at = ? WHERE user_id = ? AND account_id = ?',
+      args: [now, userId, accountId],
+    };
   }
 
-  const run = db.transaction(() => {
-    let affected = 0;
-    if (mode === 'reassign') {
-      const r = db.prepare('UPDATE transactions SET account_id = ?, account = ?, updated_at = ? WHERE user_id = ? AND account_id = ?')
-        .run(reassignTo, accountsRepository.getByIdForUser(reassignTo!, userId)!.name, new Date().toISOString(), userId, accountId);
-      affected = r.changes;
-    } else if (mode === 'delete') {
-      const r = db.prepare('DELETE FROM transactions WHERE user_id = ? AND account_id = ?').run(userId, accountId);
-      affected = r.changes;
-    } else {
-      // unassign: clear the FK, keep the legacy account label untouched
-      const r = db.prepare('UPDATE transactions SET account_id = NULL, updated_at = ? WHERE user_id = ? AND account_id = ?')
-        .run(new Date().toISOString(), userId, accountId);
-      affected = r.changes;
-    }
-    accountsRepository.delete(accountId, userId);
-    return affected;
-  });
-
-  const affected = run();
-  return { ok: true, affected };
+  // Both statements run atomically: either the transactions are handled and
+  // the account is removed, or nothing changes.
+  const [txResult] = await db.batch([
+    txStatement,
+    { sql: 'DELETE FROM accounts WHERE id = ? AND user_id = ?', args: [accountId, userId] },
+  ]);
+  return { ok: true, affected: txResult.changes };
 }

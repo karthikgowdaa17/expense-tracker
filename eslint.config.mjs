@@ -5,6 +5,12 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  {
+    // API code moved from the old standalone server: database rows are still
+    // typed loosely as `any`. Tighten these gradually rather than all at once.
+    files: ["src/server/**/*.ts"],
+    rules: { "@typescript-eslint/no-explicit-any": "off" },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
@@ -12,9 +18,6 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    "server/**",
-    "server_backup_*/**",
-    "server_broken_attempt_*/**",
     // Vendored third-party static assets (e.g. pdfjs worker)
     "public/vendor/**",
   ]),

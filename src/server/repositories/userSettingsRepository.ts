@@ -1,6 +1,6 @@
-import { db } from '../persistence/db.js';
-import type { UserSettingsInput } from '../validation/schemas.js';
-import { v4 as uuidv4 } from 'uuid';
+import { db } from '../db';
+import type { UserSettingsInput } from '../validation/schemas';
+import { randomUUID as uuidv4 } from 'node:crypto';
 
 function rowToSettings(row: any) {
   return {
@@ -18,12 +18,12 @@ function rowToSettings(row: any) {
 }
 
 export const userSettingsRepository = {
-  getByUser(userId: string) {
-    const row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId) as any | undefined;
+  async getByUser(userId: string) {
+    const row = await db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId) as any | undefined;
     return row ? rowToSettings(row) : undefined;
   },
-  getOrCreate(userId: string) {
-    let settings = this.getByUser(userId);
+  async getOrCreate(userId: string) {
+    const settings = await this.getByUser(userId);
     if (settings) return settings;
     
     const now = new Date().toISOString();
@@ -32,7 +32,7 @@ export const userSettingsRepository = {
       INSERT INTO user_settings (id, user_id, currency, theme, financial_year_start_month, default_categories, default_payment_methods, default_accounts, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stmt.run(
+    await stmt.run(
       id, userId,
       'INR',
       'system',
@@ -42,11 +42,11 @@ export const userSettingsRepository = {
       '[]',
       now, now
     );
-    return this.getByUser(userId)!;
+    return (await this.getByUser(userId))!;
   },
-  upsert(userId: string, data: UserSettingsInput) {
+  async upsert(userId: string, data: UserSettingsInput) {
     const now = new Date().toISOString();
-    const existing = this.getByUser(userId);
+    const existing = await this.getByUser(userId);
     if (existing) {
       const stmt = db.prepare(`
         UPDATE user_settings SET
@@ -59,7 +59,7 @@ export const userSettingsRepository = {
           updated_at = ?
         WHERE user_id = ?
       `);
-      stmt.run(
+      await stmt.run(
         data.currency ?? null,
         data.theme ?? null,
         data.financial_year_start_month ?? null,
@@ -75,7 +75,7 @@ export const userSettingsRepository = {
         INSERT INTO user_settings (id, user_id, currency, theme, financial_year_start_month, default_categories, default_payment_methods, default_accounts, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
-      stmt.run(
+      await stmt.run(
         id, userId,
         data.currency ?? 'INR',
         data.theme ?? 'system',
@@ -86,6 +86,6 @@ export const userSettingsRepository = {
         now, now
       );
     }
-    return this.getByUser(userId)!;
+    return (await this.getByUser(userId))!;
   },
 };

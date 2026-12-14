@@ -1,16 +1,17 @@
-import { eventBus } from '../events/eventBus.js';
-import { db } from '../persistence/db.js';
-import { type User } from '../repositories/usersRepository.js';
-import { profilesRepository } from '../repositories/profilesRepository.js';
-import { categoriesRepository } from '../repositories/categoriesRepository.js';
-import { accountsRepository, deleteAccountSafely } from '../repositories/accountsRepository.js';
-import { transactionsRepository } from '../repositories/transactionsRepository.js';
-import { budgetsRepository } from '../repositories/budgetsRepository.js';
-import { recurringTransactionsRepository } from '../repositories/recurringTransactionsRepository.js';
-import { notificationsRepository } from '../repositories/notificationsRepository.js';
-import { userSettingsRepository } from '../repositories/userSettingsRepository.js';
+import { eventBus } from '../events/eventBus';
+import { db } from '../db';
+import { type User } from '../repositories/usersRepository';
+import { profilesRepository } from '../repositories/profilesRepository';
+import { categoriesRepository } from '../repositories/categoriesRepository';
+import { accountsRepository, deleteAccountSafely } from '../repositories/accountsRepository';
+import { transactionsRepository } from '../repositories/transactionsRepository';
+import { budgetsRepository } from '../repositories/budgetsRepository';
+import { recurringTransactionsRepository } from '../repositories/recurringTransactionsRepository';
+import { notificationsRepository } from '../repositories/notificationsRepository';
+import { userSettingsRepository } from '../repositories/userSettingsRepository';
+import { generateDueRecurringForUser } from '../recurring';
 
-import { profileSchema, categorySchema, accountSchema, transactionSchema, budgetSchema, recurringTransactionSchema, userSettingsSchema } from '../validation/schemas.js';
+import { profileSchema, categorySchema, accountSchema, transactionSchema, budgetSchema, recurringTransactionSchema, userSettingsSchema } from '../validation/schemas';
 
 const EXPENSE_KEYWORDS: Record<string, string[]> = {
   'Food & Dining': ['swiggy', 'zomato', 'restaurant', 'food', 'dinner', 'lunch', 'breakfast', 'cafe', 'biryani', 'pizza', 'burger', 'dosa', 'idli', 'mess', 'canteen', 'tiffin'],
@@ -85,8 +86,8 @@ function suggestCategory(description: string, categories: any[], type: 'income' 
   return userCategories[0]?.name ?? null;
 }
  
-import { authenticateRequest } from './auth.js';
-import type { IncomingMessage, ServerResponse } from 'http';
+import { authenticateRequest } from './auth';
+import { readBody, type ApiRequest as IncomingMessage, type ApiResponse as ServerResponse } from '../http';
 
 export class ValidationError extends Error {
   constructor(message: string) {
@@ -95,29 +96,19 @@ export class ValidationError extends Error {
   }
 }
 
-export function getUserId(req: IncomingMessage): string | null {
-  const user = authenticateRequest(req);
+export async function getUserId(req: IncomingMessage): Promise<string | null> {
+  const user = await authenticateRequest(req);
   return user?.id ?? null;
 }
 
-export function requireAuth(req: IncomingMessage): User {
-  const user = authenticateRequest(req);
+export async function requireAuth(req: IncomingMessage): Promise<User> {
+  const user = await authenticateRequest(req);
   if (!user) {
     throw new ValidationError('Authentication required');
   }
   return user;
 }
 
-function readBody(req: IncomingMessage): Promise<any> {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', chunk => data += chunk);
-    req.on('end', () => {
-      try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('Invalid JSON')); }
-    });
-    req.on('error', reject);
-  });
-}
 
 function sendJson(res: ServerResponse, status: number, body: any) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -134,19 +125,18 @@ function validate(schema: any, data: any) {
 }
 
 export async function handleProfiles(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   if (req.method === 'GET' && req.url === '/api/profiles') {
-    const profile = profilesRepository.getById(userId);
+    const profile = await profilesRepository.getById(userId);
     if (!profile) {
       // Create default profile if missing
       const now = new Date().toISOString();
-      const { db } = await import('../persistence/db.js');
-      db.prepare(`
+            await db.prepare(`
         INSERT INTO profiles (id, full_name, avatar_url, currency, theme, financial_year_start_month, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(userId, null, null, 'INR', 'system', 4, now, now);
-      const newProfile = profilesRepository.getById(userId);
+      const newProfile = await profilesRepository.getById(userId);
       return sendJson(res, 200, newProfile);
     }
     return sendJson(res, 200, profile);
@@ -154,7 +144,7 @@ export async function handleProfiles(req: IncomingMessage, res: ServerResponse) 
   if (req.method === 'PATCH' && req.url === '/api/profiles') {
     const body = await readBody(req);
     const data = validate(profileSchema, body);
-    const updated = profilesRepository.upsert(userId, data);
+    const updated = await profilesRepository.upsert(userId, data);
     eventBus.publish({ type: 'profile.updated', payload: updated });
     return sendJson(res, 200, updated);
   }
@@ -162,18 +152,18 @@ export async function handleProfiles(req: IncomingMessage, res: ServerResponse) 
 }
 
 export async function handleCategories(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
   if (req.method === 'GET' && url.pathname === '/api/categories') {
-    categoriesRepository.ensureDefaults(userId);
-    const list = categoriesRepository.listByUser(userId);
+    await categoriesRepository.ensureDefaults(userId);
+    const list = await categoriesRepository.listByUser(userId);
     return sendJson(res, 200, list);
   }
   if (req.method === 'POST' && url.pathname === '/api/categories') {
     const body = await readBody(req);
     const data = validate(categorySchema, body);
-    const created = categoriesRepository.create(userId, data);
+    const created = await categoriesRepository.create(userId, data);
     eventBus.publish({ type: 'category.created', payload: created });
     return sendJson(res, 201, created);
   }
@@ -181,13 +171,13 @@ export async function handleCategories(req: IncomingMessage, res: ServerResponse
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/categories/')) {
     const body = await readBody(req);
     const data = validate(categorySchema.partial(), body);
-    const updated = categoriesRepository.update(id, data);
+    const updated = await categoriesRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'category.updated', payload: updated });
     return sendJson(res, 200, updated);
   }
   if (req.method === 'DELETE' && id && url.pathname.startsWith('/api/categories/')) {
-    const ok = categoriesRepository.delete(id);
+    const ok = await categoriesRepository.delete(id, userId);
     if (!ok) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'category.deleted', payload: { id } });
     return sendJson(res, 204, null);
@@ -196,13 +186,13 @@ export async function handleCategories(req: IncomingMessage, res: ServerResponse
 }
 
 export async function handleAccounts(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
   if (req.method === 'GET' && url.pathname === '/api/accounts') {
     // Provision default accounts on first access (same defaults the app has always used)
-    accountsRepository.ensureDefaults(userId);
-    const list = accountsRepository.listByUser(userId);
+    await accountsRepository.ensureDefaults(userId);
+    const list = await accountsRepository.listByUser(userId);
     return sendJson(res, 200, list);
   }
   if (req.method === 'POST' && url.pathname === '/api/accounts') {
@@ -210,7 +200,7 @@ export async function handleAccounts(req: IncomingMessage, res: ServerResponse) 
     const data = validate(accountSchema, body);
     try {
       // Reuse an existing matching account instead of duplicating it
-      const created = accountsRepository.findOrCreate(userId, data);
+      const created = await accountsRepository.findOrCreate(userId, data);
       eventBus.publish({ type: 'account.created', payload: created });
       return sendJson(res, 201, created);
     } catch (err: any) {
@@ -224,13 +214,13 @@ export async function handleAccounts(req: IncomingMessage, res: ServerResponse) 
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/accounts/')) {
     const body = await readBody(req);
     if (body.reassign_transactions_to !== undefined && body.reassign_transactions_to !== null) {
-      const target = accountsRepository.getByIdForUser(body.reassign_transactions_to, userId);
+      const target = await accountsRepository.getByIdForUser(body.reassign_transactions_to, userId);
       if (!target) return sendJson(res, 400, { error: 'Reassign target account not found' });
-      db.prepare('UPDATE transactions SET account_id = ?, account = ?, updated_at = ? WHERE user_id = ? AND account_id = ?')
+      await db.prepare('UPDATE transactions SET account_id = ?, account = ?, updated_at = ? WHERE user_id = ? AND account_id = ?')
         .run(target.id, target.name, new Date().toISOString(), userId, id);
     }
     const data = validate(accountSchema.partial(), body);
-    const updated = accountsRepository.update(id, userId, data);
+    const updated = await accountsRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'account.updated', payload: updated });
     return sendJson(res, 200, updated);
@@ -239,7 +229,7 @@ export async function handleAccounts(req: IncomingMessage, res: ServerResponse) 
     const modeParam = url.searchParams.get('mode');
     const mode = modeParam === 'delete' || modeParam === 'reassign' ? modeParam : 'unassign';
     const reassignTo = url.searchParams.get('reassign_to') || undefined;
-    const result = deleteAccountSafely(userId, id, mode, reassignTo);
+    const result = await deleteAccountSafely(userId, id, mode, reassignTo);
     if (!result.ok) {
       const status = result.error === 'not_found' ? 404 : 400;
       return sendJson(res, status, { error: result.error });
@@ -251,63 +241,66 @@ export async function handleAccounts(req: IncomingMessage, res: ServerResponse) 
 }
 
 export async function handleTransactions(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
-  if (req.method === 'GET' && url.pathname === '/api/transactions') {
+  const parseTransactionFilters = () => ({
+    dateFrom: url.searchParams.get('dateFrom') || undefined,
+    dateTo: url.searchParams.get('dateTo') || undefined,
+    type: url.searchParams.get('type') || undefined,
+    category: url.searchParams.get('category') || undefined,
+    paymentMethod: url.searchParams.get('paymentMethod') || undefined,
+    account: url.searchParams.get('account') || undefined,
+    accountId: url.searchParams.get('accountId') || undefined,
+    search: url.searchParams.get('search') || undefined,
+    limit: url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit')!, 10) : undefined,
+    offset: url.searchParams.get('offset') ? parseInt(url.searchParams.get('offset')!, 10) : undefined,
+  });
+
+  if (req.method === 'GET' && url.pathname === '/api/transactions/export') {
     // Export: CSV or PDF
     const format = url.searchParams.get('format') || 'csv';
-    if (format === 'csv' || format === 'pdf') {
-      const filters = {
-        dateFrom: url.searchParams.get('dateFrom') || undefined,
-        dateTo: url.searchParams.get('dateTo') || undefined,
-        type: url.searchParams.get('type') || undefined,
-        category: url.searchParams.get('category') || undefined,
-        paymentMethod: url.searchParams.get('paymentMethod') || undefined,
-        account: url.searchParams.get('account') || undefined,
-        accountId: url.searchParams.get('accountId') || undefined,
-        search: url.searchParams.get('search') || undefined,
-        limit: url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit')!, 10) : undefined,
-        offset: url.searchParams.get('offset') ? parseInt(url.searchParams.get('offset')!, 10) : undefined,
-      };
-      const list = transactionsRepository.listByUser(userId, filters);
+    if (format !== 'csv' && format !== 'pdf') {
+      return sendJson(res, 400, { error: 'Unsupported export format' });
+    }
+    const list = await transactionsRepository.listByUser(userId, parseTransactionFilters());
 
-      const header = 'date,type,amount,category,description,payment_method,account,transfer_direction,notes\n';
-      const rows = list.map(t =>
-        `${t.date},${t.type},${t.amount},"${t.category}","${t.description}",${t.payment_method},"${t.account}",${t.transfer_direction ?? ''},"${t.notes ?? ''}"`
-      ).join('\n');
+    const csvField = (value: unknown) => {
+      const str = value === null || value === undefined ? '' : String(value);
+      return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
+    const header = 'date,type,amount,category,description,payment_method,account,transfer_direction,notes\n';
+    const rows = list.map(t =>
+      [t.date, t.type, t.amount, t.category, t.description, t.payment_method, t.account, t.transfer_direction, t.notes]
+        .map(csvField)
+        .join(',')
+    ).join('\n');
+    const filename = `transactions-${new Date().toISOString().split('T')[0]}`;
 
-      if (format === 'csv') {
-        res.writeHead(200, {
-          'Content-Type': 'text/csv',
-          'Content-Disposition': `attachment; filename="transactions-${new Date().toISOString().split('T')[0]}.csv"`,
-        });
-        res.end(header + rows);
-        return;
-      }
-
-      // PDF placeholder: client renders CSV data via pdfjs-dist
+    if (format === 'csv') {
       res.writeHead(200, {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="transactions-${new Date().toISOString().split('T')[0]}.pdf"`,
+        'Content-Type': 'text/csv',
+        'Content-Disposition': `attachment; filename="${filename}.csv"`,
       });
       res.end(header + rows);
       return;
     }
 
-    const filters = {
-      dateFrom: url.searchParams.get('dateFrom') || undefined,
-      dateTo: url.searchParams.get('dateTo') || undefined,
-      type: url.searchParams.get('type') || undefined,
-      category: url.searchParams.get('category') || undefined,
-      paymentMethod: url.searchParams.get('paymentMethod') || undefined,
-      account: url.searchParams.get('account') || undefined,
-      accountId: url.searchParams.get('accountId') || undefined,
-      search: url.searchParams.get('search') || undefined,
-      limit: url.searchParams.get('limit') ? parseInt(url.searchParams.get('limit')!, 10) : undefined,
-      offset: url.searchParams.get('offset') ? parseInt(url.searchParams.get('offset')!, 10) : undefined,
-    };
-    const list = transactionsRepository.listByUser(userId, filters);
+    // PDF placeholder: client renders CSV data via pdfjs-dist
+    res.writeHead(200, {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${filename}.pdf"`,
+    });
+    res.end(header + rows);
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/transactions') {
+    // No always-on server to run a timer, so due recurring transactions are
+    // created when the app loads its transactions.
+    await generateDueRecurringForUser(userId);
+    const filters = parseTransactionFilters();
+    const list = await transactionsRepository.listByUser(userId, filters);
     return sendJson(res, 200, list);
   }
   if (req.method === 'POST' && url.pathname === '/api/transactions') {
@@ -315,13 +308,13 @@ export async function handleTransactions(req: IncomingMessage, res: ServerRespon
     const data = validate(transactionSchema, body);
 
     // A transaction can only point at the caller's own account
-    if (data.account_id && !accountsRepository.getByIdForUser(data.account_id, userId)) {
+    if (data.account_id && !await accountsRepository.getByIdForUser(data.account_id, userId)) {
       return sendJson(res, 400, { error: 'Invalid account_id' });
     }
 
     // Auto-categorize if no category provided
     if (!data.category) {
-      const categories = categoriesRepository.listByUser(userId);
+      const categories = await categoriesRepository.listByUser(userId);
       const suggested = suggestCategory(data.description, categories, data.type);
       if (suggested) {
         data.category = suggested;
@@ -332,18 +325,18 @@ export async function handleTransactions(req: IncomingMessage, res: ServerRespon
     // account and a matching in-transaction in the destination account, linked
     // via split_from so they net out in the All Accounts view.
     if (data.type === 'transfer' && body.to_account) {
-      const destAccount = accountsRepository.findByName(userId, body.to_account);
+      const destAccount = await accountsRepository.findByName(userId, body.to_account);
       if (!destAccount) {
         return sendJson(res, 400, { error: 'Destination account not found' });
       }
 
-      const source = transactionsRepository.create(userId, {
+      const source = await transactionsRepository.create(userId, {
         ...data,
         transfer_direction: 'out',
         notes: data.notes ? `Transfer to ${body.to_account}. ${data.notes}` : `Transfer to ${body.to_account}`,
       } as any);
 
-      const destination = transactionsRepository.create(userId, {
+      const destination = await transactionsRepository.create(userId, {
         ...data,
         type: 'income',
         transfer_direction: 'in',
@@ -358,7 +351,7 @@ export async function handleTransactions(req: IncomingMessage, res: ServerRespon
       return sendJson(res, 201, { source, destination });
     }
 
-    const created = transactionsRepository.create(userId, data);
+    const created = await transactionsRepository.create(userId, data);
     eventBus.publish({ type: 'transaction.created', payload: created });
     return sendJson(res, 201, created);
   }
@@ -366,16 +359,16 @@ export async function handleTransactions(req: IncomingMessage, res: ServerRespon
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/transactions/')) {
     const body = await readBody(req);
     const data = validate(transactionSchema.partial(), body);
-    if (data.account_id && !accountsRepository.getByIdForUser(data.account_id, userId)) {
+    if (data.account_id && !await accountsRepository.getByIdForUser(data.account_id, userId)) {
       return sendJson(res, 400, { error: 'Invalid account_id' });
     }
-    const updated = transactionsRepository.update(id, userId, data);
+    const updated = await transactionsRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'transaction.updated', payload: updated });
     return sendJson(res, 200, updated);
   }
   if (req.method === 'DELETE' && id && url.pathname.startsWith('/api/transactions/')) {
-    const ok = transactionsRepository.delete(id, userId);
+    const ok = await transactionsRepository.delete(id, userId);
     if (!ok) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'transaction.deleted', payload: { id } });
     return sendJson(res, 204, null);
@@ -384,27 +377,27 @@ export async function handleTransactions(req: IncomingMessage, res: ServerRespon
 }
 
 export async function handleBudgets(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
   if (req.method === 'GET' && url.pathname === '/api/budgets') {
     const month = url.searchParams.get('month') || undefined;
-    const list = budgetsRepository.listByUser(userId, month);
+    const list = await budgetsRepository.listByUser(userId, month);
     return sendJson(res, 200, list);
   }
   if (req.method === 'POST' && url.pathname === '/api/budgets') {
     const body = await readBody(req);
     const data = validate(budgetSchema, body);
-    const created = budgetsRepository.create(userId, data);
+    const created = await budgetsRepository.create(userId, data);
     eventBus.publish({ type: 'budget.created', payload: created });
 
     // Over-budget alert: check if current month spending already exceeds this budget
-    const category = categoriesRepository.listByUser(userId).find(c => c.id === data.category_id);
+    const category = (await categoriesRepository.listByUser(userId)).find(c => c.id === data.category_id);
     if (category) {
       const [year, month] = data.month.split('-').map(Number);
       const start = new Date(year, month - 1, 1).toISOString().split('T')[0];
       const end = new Date(year, month, 0).toISOString().split('T')[0];
-      const spending = transactionsRepository.listByUser(userId, {
+      const spending = await transactionsRepository.listByUser(userId, {
         dateFrom: start,
         dateTo: end,
         type: 'expense',
@@ -412,7 +405,7 @@ export async function handleBudgets(req: IncomingMessage, res: ServerResponse) {
       });
       const used = spending.reduce((sum, t) => sum + t.amount, 0);
       if (used > created.amount) {
-        notificationsRepository.create(userId, {
+        await notificationsRepository.create(userId, {
           type: 'over_budget',
           title: `Over budget: ${category.name}`,
           message: `You have spent ₹${used} against a budget of ₹${created.amount} for ${category.name} in ${data.month}.`,
@@ -428,13 +421,13 @@ export async function handleBudgets(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/budgets/')) {
     const body = await readBody(req);
     const data = validate(budgetSchema.partial(), body);
-    const updated = budgetsRepository.update(id, data);
+    const updated = await budgetsRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'budget.updated', payload: updated });
     return sendJson(res, 200, updated);
   }
   if (req.method === 'DELETE' && id && url.pathname.startsWith('/api/budgets/')) {
-    const ok = budgetsRepository.delete(id);
+    const ok = await budgetsRepository.delete(id, userId);
     if (!ok) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'budget.deleted', payload: { id } });
     return sendJson(res, 204, null);
@@ -443,17 +436,17 @@ export async function handleBudgets(req: IncomingMessage, res: ServerResponse) {
 }
 
 export async function handleRecurring(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
   if (req.method === 'GET' && url.pathname === '/api/recurring') {
-    const list = recurringTransactionsRepository.listByUser(userId);
+    const list = await recurringTransactionsRepository.listByUser(userId);
     return sendJson(res, 200, list);
   }
   if (req.method === 'POST' && url.pathname === '/api/recurring') {
     const body = await readBody(req);
     const data = validate(recurringTransactionSchema, body);
-    const created = recurringTransactionsRepository.create(userId, data);
+    const created = await recurringTransactionsRepository.create(userId, data);
     eventBus.publish({ type: 'recurring_transaction.created', payload: created });
     return sendJson(res, 201, created);
   }
@@ -461,13 +454,13 @@ export async function handleRecurring(req: IncomingMessage, res: ServerResponse)
   if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/recurring/')) {
     const body = await readBody(req);
     const data = validate(recurringTransactionSchema.partial(), body);
-    const updated = recurringTransactionsRepository.update(id, data);
+    const updated = await recurringTransactionsRepository.update(id, userId, data);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'recurring_transaction.updated', payload: updated });
     return sendJson(res, 200, updated);
   }
   if (req.method === 'DELETE' && id && url.pathname.startsWith('/api/recurring/')) {
-    const ok = recurringTransactionsRepository.delete(id);
+    const ok = await recurringTransactionsRepository.delete(id, userId);
     if (!ok) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'recurring_transaction.deleted', payload: { id } });
     return sendJson(res, 204, null);
@@ -475,7 +468,7 @@ export async function handleRecurring(req: IncomingMessage, res: ServerResponse)
   if (req.method === 'POST' && url.pathname === '/api/recurring/toggle') {
     const body = await readBody(req);
     const { id: recId } = body;
-    const updated = recurringTransactionsRepository.toggleActive(recId);
+    const updated = await recurringTransactionsRepository.toggleActive(recId, userId);
     if (!updated) return sendJson(res, 404, { error: 'Not found' });
     eventBus.publish({ type: 'recurring_transaction.updated', payload: updated });
     return sendJson(res, 200, updated);
@@ -483,90 +476,7 @@ export async function handleRecurring(req: IncomingMessage, res: ServerResponse)
 
   // Auto-generate transactions from active recurring definitions that are due
   if (req.method === 'POST' && url.pathname === '/api/recurring/generate') {
-    const list = recurringTransactionsRepository.listByUser(userId);
-    const now = new Date();
-    const nowStr: string = now.toISOString().split('T')[0]!;
-    const generated: any[] = [];
-
-    for (const rec of list) {
-      if (!rec.is_active) continue;
-      const endDate = rec.end_date;
-      if (endDate && endDate < nowStr) continue;
-
-      let due = false;
-      const lastGen = rec.last_generated ? new Date(rec.last_generated) : null;
-      const start = new Date(rec.start_date);
-
-      if (!lastGen) {
-        due = now >= start;
-      } else {
-        const lastGenStr: string = lastGen.toISOString().split('T')[0]!;
-        switch (rec.frequency) {
-          case 'daily':
-            due = nowStr > lastGenStr;
-            break;
-          case 'weekly':
-            due = now.getTime() - lastGen.getTime() >= 7 * 24 * 60 * 60 * 1000;
-            break;
-          case 'monthly':
-            due =
-              now.getFullYear() > lastGen.getFullYear() ||
-              (now.getFullYear() === lastGen.getFullYear() && now.getMonth() > lastGen.getMonth());
-            break;
-          case 'quarterly':
-            due =
-              now.getFullYear() > lastGen.getFullYear() ||
-              (now.getFullYear() === lastGen.getFullYear() &&
-                now.getMonth() - lastGen.getMonth() >= 3);
-            break;
-          case 'yearly':
-            due = now.getFullYear() > lastGen.getFullYear();
-            break;
-          default:
-            due = false;
-        }
-      }
-
-      if (!due) continue;
-
-      // Determine day of month for the generated transaction
-      const genDate = new Date(now);
-      if (rec.frequency === 'monthly' || rec.frequency === 'quarterly' || rec.frequency === 'yearly') {
-        const day = rec.day_of_month ?? now.getDate();
-        genDate.setDate(Math.min(day, new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()));
-      }
-
-      const genDateStr = genDate.toISOString().split('T')[0];
-
-      const created = transactionsRepository.create(userId, {
-        date: genDateStr,
-        type: 'expense',
-        amount: rec.amount,
-        category: rec.category,
-        subcategory: rec.subcategory ?? undefined,
-        description: rec.description ?? rec.name,
-        payment_method: rec.payment_method,
-        account: rec.account,
-        account_id: undefined,
-        transfer_direction: null,
-        notes: `Recurring: ${rec.name}`,
-        is_recurring: true,
-        recurring_id: rec.id,
-      } as any);
-
-      recurringTransactionsRepository.update(rec.id, { last_generated: nowStr } as any);
-      generated.push(created);
-      eventBus.publish({ type: 'transaction.created', payload: created });
-    }
-
-    if (generated.length > 0) {
-      notificationsRepository.create(userId, {
-        type: 'recurring_generated',
-        title: 'Recurring transactions generated',
-        message: `${generated.length} recurring transaction(s) created for ${new Date().toISOString().split('T')[0]}.`,
-      });
-    }
-
+    const generated = await generateDueRecurringForUser(userId);
     return sendJson(res, 200, { generated: generated.length, transactions: generated });
   }
 
@@ -574,7 +484,7 @@ export async function handleRecurring(req: IncomingMessage, res: ServerResponse)
 }
 
 export async function handlePayments(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
 
@@ -588,7 +498,7 @@ export async function handlePayments(req: IncomingMessage, res: ServerResponse) 
     if (dateTo) filters.dateTo = dateTo;
     if (method) filters.paymentMethod = method;
 
-    const transactions = transactionsRepository.listByUser(userId, filters);
+    const transactions = await transactionsRepository.listByUser(userId, filters);
 
     const byMethodMap: Record<string, { expense: number; income: number; count: number }> = {};
     let totalExpenses = 0;
@@ -656,7 +566,7 @@ export async function handlePayments(req: IncomingMessage, res: ServerResponse) 
     if (limit) filters.limit = limit;
     if (offset) filters.offset = offset;
 
-    const transactions = transactionsRepository.listByUser(userId, filters);
+    const transactions = await transactionsRepository.listByUser(userId, filters);
     return sendJson(res, 200, transactions);
   }
 
@@ -676,17 +586,17 @@ export async function handlePayments(req: IncomingMessage, res: ServerResponse) 
 }
 
 export async function handleUserSettings(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
   if (req.method === 'GET' && url.pathname === '/api/settings') {
-    const settings = userSettingsRepository.getOrCreate(userId);
+    const settings = await userSettingsRepository.getOrCreate(userId);
     return sendJson(res, 200, settings);
   }
   if ((req.method === 'POST' || req.method === 'PATCH') && url.pathname === '/api/settings') {
     const body = await readBody(req);
     const data = validate(userSettingsSchema, body);
-    const updated = userSettingsRepository.upsert(userId, data);
+    const updated = await userSettingsRepository.upsert(userId, data);
     eventBus.publish({ type: 'user_settings.updated', payload: updated });
     return sendJson(res, 200, updated);
   }
@@ -694,7 +604,7 @@ export async function handleUserSettings(req: IncomingMessage, res: ServerRespon
 }
 
 export async function handleSync(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
 
@@ -738,27 +648,28 @@ export async function handleSync(req: IncomingMessage, res: ServerResponse) {
 }
 
 export async function handleNotifications(req: IncomingMessage, res: ServerResponse) {
-  const userId = getUserId(req);
+  const userId = await getUserId(req);
   if (!userId) return sendJson(res, 401, { error: 'Authentication required' });
   const url = new URL(req.url!, `http://${req.headers.host}`);
 
   if (req.method === 'GET' && url.pathname === '/api/notifications') {
     const unreadOnly = url.searchParams.get('unread') === 'true';
-    const list = notificationsRepository.listByUser(userId, unreadOnly);
+    const list = await notificationsRepository.listByUser(userId, unreadOnly);
     return sendJson(res, 200, list);
   }
 
-  const id = url.pathname.split('/').pop();
-  if (req.method === 'PATCH' && id && url.pathname.startsWith('/api/notifications/')) {
-    if (url.pathname.endsWith('/read')) {
-      const ok = notificationsRepository.markRead(id);
+  // PATCH /api/notifications/:id/read
+  const readMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
+  if (req.method === 'PATCH' && readMatch) {
+    {
+      const ok = await notificationsRepository.markRead(decodeURIComponent(readMatch[1]), userId);
       if (!ok) return sendJson(res, 404, { error: 'Not found' });
       return sendJson(res, 200, { success: true });
     }
   }
 
   if (req.method === 'POST' && url.pathname === '/api/notifications/mark-all-read') {
-    const count = notificationsRepository.markAllRead(userId);
+    const count = await notificationsRepository.markAllRead(userId);
     return sendJson(res, 200, { success: true, count });
   }
 

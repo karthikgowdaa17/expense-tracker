@@ -1,17 +1,17 @@
-import { eventBus } from '../events/eventBus.js';
-import { usersRepository, refreshTokensRepository, passwordResetTokensRepository, emailVerificationTokensRepository, type User } from '../repositories/usersRepository.js';
-import { profilesRepository } from '../repositories/profilesRepository.js';
-import { categoriesRepository } from '../repositories/categoriesRepository.js';
-import { userSettingsRepository } from '../repositories/userSettingsRepository.js';
-import { db } from '../persistence/db.js';
-import { loginSchema, signupSchema, refreshSchema, forgotPasswordSchema, resetPasswordSchema, verifyEmailSchema } from '../validation/schemas.js';
-import type { IncomingMessage, ServerResponse } from 'http';
+import { eventBus } from '../events/eventBus';
+import { usersRepository, refreshTokensRepository, passwordResetTokensRepository, emailVerificationTokensRepository, type User } from '../repositories/usersRepository';
+import { profilesRepository } from '../repositories/profilesRepository';
+import { categoriesRepository } from '../repositories/categoriesRepository';
+import { userSettingsRepository } from '../repositories/userSettingsRepository';
+import { db } from '../db';
+import { loginSchema, signupSchema, refreshSchema, forgotPasswordSchema, resetPasswordSchema, verifyEmailSchema } from '../validation/schemas';
+import { readBody, type ApiRequest as IncomingMessage, type ApiResponse as ServerResponse } from '../http';
 import { createHash, randomBytes } from 'crypto';
-import { ValidationError } from './index.js';
+import { ValidationError } from './index';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
+import { getJwtSecret } from '@/lib/jwt-secret';
 const ACCESS_TOKEN_EXPIRY = '15m';
 const REFRESH_TOKEN_EXPIRY_DAYS = 30;
 
@@ -20,7 +20,7 @@ function hashToken(token: string): string {
 }
 
 function generateAccessToken(user: User): string {
-  return jwt.sign({ sub: user.id, email: user.email }, JWT_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRY });
+  return jwt.sign({ sub: user.id, email: user.email }, getJwtSecret(), { expiresIn: ACCESS_TOKEN_EXPIRY });
 }
 
 function generateRefreshToken(): string {
@@ -29,7 +29,7 @@ function generateRefreshToken(): string {
 
 function verifyAccessToken(token: string): { sub: string; email: string } | null {
   try {
-    return jwt.verify(token, JWT_SECRET) as { sub: string; email: string };
+    return jwt.verify(token, getJwtSecret()) as { sub: string; email: string };
   } catch {
     return null;
   }
@@ -57,16 +57,6 @@ function validate(schema: any, data: any) {
   return result.data;
 }
 
-async function readBody(req: IncomingMessage): Promise<any> {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', chunk => data += chunk);
-    req.on('end', () => {
-      try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('Invalid JSON')); }
-    });
-    req.on('error', reject);
-  });
-}
 
 export async function handleAuthLogin(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url!, `http://${req.headers.host}`);
@@ -78,7 +68,7 @@ export async function handleAuthLogin(req: IncomingMessage, res: ServerResponse)
   const body = await readBody(req);
   const data = validate(loginSchema, body);
 
-  const user = usersRepository.getByEmail(data.email);
+  const user = await usersRepository.getByEmail(data.email);
   if (!user) {
     sendJson(res, 401, { error: 'Invalid credentials' });
     return;
@@ -95,9 +85,9 @@ export async function handleAuthLogin(req: IncomingMessage, res: ServerResponse)
   const refreshTokenHash = hashToken(refreshToken);
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
-  refreshTokensRepository.create(user.id, refreshTokenHash, expiresAt);
+  await refreshTokensRepository.create(user.id, refreshTokenHash, expiresAt);
 
-  const profile = profilesRepository.getById(user.id);
+  const profile = await profilesRepository.getById(user.id);
 
   sendJson(res, 200, {
     access_token: accessToken,
@@ -123,7 +113,7 @@ export async function handleAuthSignup(req: IncomingMessage, res: ServerResponse
   const body = await readBody(req);
   const data = validate(signupSchema, body);
 
-  const existing = usersRepository.getByEmail(data.email);
+  const existing = await usersRepository.getByEmail(data.email);
   if (existing) {
     sendJson(res, 409, { error: 'Email already registered' });
     return;
@@ -131,29 +121,29 @@ export async function handleAuthSignup(req: IncomingMessage, res: ServerResponse
 
   const passwordHash = await bcrypt.hash(data.password, 12);
 
-  const user = usersRepository.create({ ...data, password_hash: passwordHash });
+  const user = await usersRepository.create({ ...data, password_hash: passwordHash });
 
   // Create default profile for new user
   const now = new Date().toISOString();
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO profiles (id, full_name, avatar_url, currency, theme, financial_year_start_month, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(user.id, data.full_name ?? null, null, 'INR', 'system', 4, now, now);
 
   // Create default settings for new user
-  userSettingsRepository.getOrCreate(user.id);
+  await userSettingsRepository.getOrCreate(user.id);
 
   // Create default categories for new user
-  categoriesRepository.ensureDefaults(user.id);
+  await categoriesRepository.ensureDefaults(user.id);
 
   const accessToken = generateAccessToken(user);
   const refreshToken = generateRefreshToken();
   const refreshTokenHash = hashToken(refreshToken);
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
-  refreshTokensRepository.create(user.id, refreshTokenHash, expiresAt);
+  await refreshTokensRepository.create(user.id, refreshTokenHash, expiresAt);
 
-  const profile = profilesRepository.getById(user.id);
+  const profile = await profilesRepository.getById(user.id);
 
   eventBus.publish({ type: 'user.created', payload: { id: user.id, email: user.email } });
 
@@ -182,28 +172,28 @@ export async function handleAuthRefresh(req: IncomingMessage, res: ServerRespons
   const data = validate(refreshSchema, body);
 
   const tokenHash = hashToken(data.refresh_token);
-  const stored = refreshTokensRepository.getByTokenHash(tokenHash);
+  const stored = await refreshTokensRepository.getByTokenHash(tokenHash);
 
   if (!stored || new Date(stored.expires_at) < new Date()) {
-    if (stored) refreshTokensRepository.delete(stored.id);
+    if (stored) await refreshTokensRepository.delete(stored.id);
     sendJson(res, 401, { error: 'Invalid or expired refresh token' });
     return;
   }
 
-  const user = usersRepository.getById(stored.user_id);
+  const user = await usersRepository.getById(stored.user_id);
   if (!user) {
     sendJson(res, 401, { error: 'User not found' });
     return;
   }
 
-  refreshTokensRepository.delete(stored.id);
+  await refreshTokensRepository.delete(stored.id);
 
   const accessToken = generateAccessToken(user);
   const newRefreshToken = generateRefreshToken();
   const newRefreshTokenHash = hashToken(newRefreshToken);
   const newExpiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
-  refreshTokensRepository.create(user.id, newRefreshTokenHash, newExpiresAt);
+  await refreshTokensRepository.create(user.id, newRefreshTokenHash, newExpiresAt);
 
   sendJson(res, 200, {
     access_token: accessToken,
@@ -232,13 +222,13 @@ export async function handleAuthMe(req: IncomingMessage, res: ServerResponse) {
     return;
   }
 
-  const user = usersRepository.getById(payload.sub);
+  const user = await usersRepository.getById(payload.sub);
   if (!user) {
     sendJson(res, 401, { error: 'User not found' });
     return;
   }
 
-  const profile = profilesRepository.getById(user.id);
+  const profile = await profilesRepository.getById(user.id);
 
   sendJson(res, 200, {
     id: user.id,
@@ -248,14 +238,14 @@ export async function handleAuthMe(req: IncomingMessage, res: ServerResponse) {
   });
 }
 
-export function authenticateRequest(req: IncomingMessage): User | null {
+export async function authenticateRequest(req: IncomingMessage): Promise<User | null> {
   const token = getBearerToken(req);
   if (!token) return null;
 
   const payload = verifyAccessToken(token);
   if (!payload) return null;
 
-  const user = usersRepository.getById(payload.sub);
+  const user = await usersRepository.getById(payload.sub);
   return user || null;
 }
 
@@ -276,7 +266,7 @@ export async function handleAuthForgotPassword(req: IncomingMessage, res: Server
   const body = await readBody(req);
   const data = validate(forgotPasswordSchema, body);
 
-  const user = usersRepository.getByEmail(data.email);
+  const user = await usersRepository.getByEmail(data.email);
   // Always return success to prevent email enumeration
   if (!user) {
     sendJson(res, 200, { message: 'If the email exists, a password reset link has been sent' });
@@ -285,7 +275,7 @@ export async function handleAuthForgotPassword(req: IncomingMessage, res: Server
 
   const rawToken = generateRawToken();
   const expiresAt = new Date(Date.now() + PASSWORD_RESET_EXPIRY_HOURS * 60 * 60 * 1000).toISOString();
-  passwordResetTokensRepository.create(user.id, rawToken, expiresAt);
+  await passwordResetTokensRepository.create(user.id, rawToken, expiresAt);
 
   // TODO: Send email with reset link containing rawToken
   // For now, return the token in response (dev only)
@@ -309,24 +299,24 @@ export async function handleAuthResetPassword(req: IncomingMessage, res: ServerR
   const data = validate(resetPasswordSchema, body);
 
   const tokenHash = hashToken(data.token);
-  const stored = passwordResetTokensRepository.getByTokenHash(tokenHash);
+  const stored = await passwordResetTokensRepository.getByTokenHash(tokenHash);
 
   if (!stored || new Date(stored.expires_at) < new Date() || stored.used === 1) {
     sendJson(res, 400, { error: 'Invalid or expired reset token' });
     return;
   }
 
-  const user = usersRepository.getById(stored.user_id);
+  const user = await usersRepository.getById(stored.user_id);
   if (!user) {
     sendJson(res, 400, { error: 'Invalid or expired reset token' });
     return;
   }
 
   const passwordHash = await bcrypt.hash(data.password, 12);
-  usersRepository.updatePassword(user.id, passwordHash);
-  passwordResetTokensRepository.markUsed(stored.id);
+  await usersRepository.updatePassword(user.id, passwordHash);
+  await passwordResetTokensRepository.markUsed(stored.id);
   // Invalidate all refresh tokens for security
-  refreshTokensRepository.deleteByUserId(user.id);
+  await refreshTokensRepository.deleteByUserId(user.id);
 
   sendJson(res, 200, { message: 'Password has been reset successfully' });
 }
@@ -342,21 +332,21 @@ export async function handleAuthVerifyEmail(req: IncomingMessage, res: ServerRes
   const data = validate(verifyEmailSchema, body);
 
   const tokenHash = hashToken(data.token);
-  const stored = emailVerificationTokensRepository.getByTokenHash(tokenHash);
+  const stored = await emailVerificationTokensRepository.getByTokenHash(tokenHash);
 
   if (!stored || new Date(stored.expires_at) < new Date() || stored.used === 1) {
     sendJson(res, 400, { error: 'Invalid or expired verification token' });
     return;
   }
 
-  const user = usersRepository.getById(stored.user_id);
+  const user = await usersRepository.getById(stored.user_id);
   if (!user) {
     sendJson(res, 400, { error: 'Invalid or expired verification token' });
     return;
   }
 
-  usersRepository.setEmailVerified(user.id);
-  emailVerificationTokensRepository.markUsed(stored.id);
+  await usersRepository.setEmailVerified(user.id);
+  await emailVerificationTokensRepository.markUsed(stored.id);
 
   sendJson(res, 200, { message: 'Email verified successfully' });
 }
@@ -371,7 +361,7 @@ export async function handleAuthResendVerification(req: IncomingMessage, res: Se
   const body = await readBody(req);
   const data = validate(forgotPasswordSchema, body); // Reuse email schema
 
-  const user = usersRepository.getByEmail(data.email);
+  const user = await usersRepository.getByEmail(data.email);
   // Always return success to prevent email enumeration
   if (!user || user.email_verified === 1) {
     sendJson(res, 200, { message: 'If the email exists and is unverified, a verification link has been sent' });
@@ -380,7 +370,7 @@ export async function handleAuthResendVerification(req: IncomingMessage, res: Se
 
   const rawToken = generateRawToken();
   const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_EXPIRY_HOURS * 60 * 60 * 1000).toISOString();
-  emailVerificationTokensRepository.create(user.id, rawToken, expiresAt);
+  await emailVerificationTokensRepository.create(user.id, rawToken, expiresAt);
 
   // TODO: Send email with verification link containing rawToken
   // For now, return the token in response (dev only)

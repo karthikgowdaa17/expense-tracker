@@ -1,3 +1,4 @@
+import { API_BASE_URL } from './config';
 export interface AuthTokens {
   access_token: string;
   refresh_token: string;
@@ -77,7 +78,6 @@ export function isTokenExpired(expiresIn: number, issuedAt?: number): boolean {
   return Date.now() > issued + expiresIn * 1000 - 30000; // 30s buffer
 }
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8080';
 
 export async function forgotPassword(email: string): Promise<{ message: string; dev_token?: string }> {
   const response = await fetch(`${API_BASE_URL}/api/auth/forgot-password`, {

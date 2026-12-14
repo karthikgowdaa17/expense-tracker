@@ -1,6 +1,6 @@
-import { db } from '../persistence/db.js';
-import type { TransactionInput } from '../validation/schemas.js';
-import { v4 as uuidv4 } from 'uuid';
+import { db } from '../db';
+import type { TransactionInput } from '../validation/schemas';
+import { randomUUID as uuidv4 } from 'node:crypto';
 import crypto from 'node:crypto';
 
 function generateFingerprint(userId: string, tx: TransactionInput) {
@@ -38,7 +38,7 @@ function rowToTx(row: any) {
 }
 
 export const transactionsRepository = {
-  listByUser(userId: string, filters: {
+  async listByUser(userId: string, filters: {
     dateFrom?: string;
     dateTo?: string;
     type?: string;
@@ -71,18 +71,18 @@ export const transactionsRepository = {
     sql += ' ORDER BY date DESC';
     if (filters.limit) { sql += ' LIMIT ?'; params.push(filters.limit); }
     if (filters.offset) { sql += ' OFFSET ?'; params.push(filters.offset); }
-    const rows = db.prepare(sql).all(...params) as any[];
+    const rows = await db.prepare(sql).all(...params) as any[];
     return rows.map(rowToTx);
   },
-  getById(id: string) {
-    const row = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as any | undefined;
+  async getById(id: string) {
+    const row = await db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as any | undefined;
     return row ? rowToTx(row) : undefined;
   },
-  getByIdForUser(id: string, userId: string) {
-    const row = db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
+  async getByIdForUser(id: string, userId: string) {
+    const row = await db.prepare('SELECT * FROM transactions WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
     return row ? rowToTx(row) : undefined;
   },
-  create(userId: string, data: TransactionInput) {
+  async create(userId: string, data: TransactionInput) {
     const id = uuidv4();
     const now = new Date().toISOString();
     const fingerprint = generateFingerprint(userId, data);
@@ -91,7 +91,7 @@ export const transactionsRepository = {
         payment_method, account, account_id, transfer_direction, notes, is_recurring, recurring_id, split_from, fingerprint, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stmt.run(
+    await stmt.run(
       id, userId, data.date, data.type, data.amount, data.category, data.subcategory ?? null,
       data.description, data.payment_method, data.account, data.account_id ?? null,
       data.type === 'transfer' ? (data.transfer_direction ?? 'out') : 'out',
@@ -99,9 +99,9 @@ export const transactionsRepository = {
       data.is_recurring ? 1 : 0, data.recurring_id ?? null, data.split_from ?? null,
       fingerprint, now, now
     );
-    return this.getById(id)!;
+    return (await this.getById(id))!;
   },
-  update(id: string, userId: string, data: Partial<TransactionInput>) {
+  async update(id: string, userId: string, data: Partial<TransactionInput>) {
     const sets: string[] = [];
     const params: any[] = [];
     const allowed = ['date','type','amount','category','subcategory','description','payment_method','account','account_id','transfer_direction','notes','is_recurring','recurring_id','split_from'];
@@ -111,23 +111,23 @@ export const transactionsRepository = {
         params.push((data as any)[key]);
       }
     }
-    if (!sets.length) return this.getByIdForUser(id, userId);
+    if (!sets.length) return await this.getByIdForUser(id, userId);
     sets.push('fingerprint = ?');
 
-    const merged = { ...this.getByIdForUser(id, userId), ...data } as TransactionInput;
+    const merged = { ...await this.getByIdForUser(id, userId), ...data } as TransactionInput;
     params.push(generateFingerprint(userId, merged));
     sets.push('updated_at = ?');
     params.push(new Date().toISOString());
     params.push(id, userId);
-    db.prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).run(...params);
-    return this.getByIdForUser(id, userId);
+    await db.prepare(`UPDATE transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).run(...params);
+    return await this.getByIdForUser(id, userId);
   },
-  delete(id: string, userId: string) {
-    const result = db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').run(id, userId);
+  async delete(id: string, userId: string) {
+    const result = await db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').run(id, userId);
     return result.changes > 0;
   },
-  getByFingerprint(userId: string, fingerprint: string) {
-    const row = db.prepare('SELECT * FROM transactions WHERE user_id = ? AND fingerprint = ?').get(userId, fingerprint) as any | undefined;
+  async getByFingerprint(userId: string, fingerprint: string) {
+    const row = await db.prepare('SELECT * FROM transactions WHERE user_id = ? AND fingerprint = ?').get(userId, fingerprint) as any | undefined;
     return row ? rowToTx(row) : undefined;
   },
 };
