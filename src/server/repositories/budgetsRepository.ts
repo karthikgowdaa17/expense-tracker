@@ -1,6 +1,6 @@
-import { db } from '../persistence/db.js';
-import type { BudgetInput } from '../validation/schemas.js';
-import { v4 as uuidv4 } from 'uuid';
+import { db } from '../db';
+import type { BudgetInput } from '../validation/schemas';
+import { randomUUID as uuidv4 } from 'node:crypto';
 
 function rowToBudget(row: any) {
   return {
@@ -16,42 +16,42 @@ function rowToBudget(row: any) {
 }
 
 export const budgetsRepository = {
-  listByUser(userId: string, month?: string) {
+  async listByUser(userId: string, month?: string) {
     let sql = 'SELECT * FROM budgets WHERE user_id = ?';
     const params: any[] = [userId];
     if (month) { sql += ' AND month = ?'; params.push(month); }
     sql += ' ORDER BY month DESC';
-    const rows = db.prepare(sql).all(...params) as any[];
+    const rows = await db.prepare(sql).all(...params) as any[];
     return rows.map(rowToBudget);
   },
-  getById(id: string) {
-    const row = db.prepare('SELECT * FROM budgets WHERE id = ?').get(id) as any | undefined;
+  async getById(id: string, userId: string) {
+    const row = await db.prepare('SELECT * FROM budgets WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
     return row ? rowToBudget(row) : undefined;
   },
-  create(userId: string, data: BudgetInput) {
+  async create(userId: string, data: BudgetInput) {
     const id = uuidv4();
     const now = new Date().toISOString();
     const stmt = db.prepare(`
       INSERT INTO budgets (id, user_id, category_id, month, amount, notes, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stmt.run(id, userId, data.category_id, data.month, data.amount, data.notes ?? null, now, now);
-    return this.getById(id)!;
+    await stmt.run(id, userId, data.category_id, data.month, data.amount, data.notes ?? null, now, now);
+    return (await this.getById(id, userId))!;
   },
-  update(id: string, data: Partial<BudgetInput>) {
+  async update(id: string, userId: string, data: Partial<BudgetInput>) {
     const sets: string[] = [];
     const params: any[] = [];
     if (data.amount !== undefined) { sets.push('amount = ?'); params.push(data.amount); }
     if (data.notes !== undefined) { sets.push('notes = ?'); params.push(data.notes); }
-    if (!sets.length) return this.getById(id);
+    if (!sets.length) return await this.getById(id, userId);
     sets.push('updated_at = ?');
     params.push(new Date().toISOString());
-    params.push(id);
-    db.prepare(`UPDATE budgets SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    return this.getById(id);
+    params.push(id, userId);
+    await db.prepare(`UPDATE budgets SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).run(...params);
+    return await this.getById(id, userId);
   },
-  delete(id: string) {
-    const result = db.prepare('DELETE FROM budgets WHERE id = ?').run(id);
+  async delete(id: string, userId: string) {
+    const result = await db.prepare('DELETE FROM budgets WHERE id = ? AND user_id = ?').run(id, userId);
     return result.changes > 0;
   },
 };

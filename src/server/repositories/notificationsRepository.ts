@@ -1,5 +1,5 @@
-import { db } from '../persistence/db.js';
-import { v4 as uuidv4 } from 'uuid';
+import { db } from '../db';
+import { randomUUID as uuidv4 } from 'node:crypto';
 
 function rowToNotification(row: any) {
   return {
@@ -17,21 +17,21 @@ function rowToNotification(row: any) {
 }
 
 export const notificationsRepository = {
-  listByUser(userId: string, unreadOnly = false) {
+  async listByUser(userId: string, unreadOnly = false) {
     let sql = 'SELECT * FROM notifications WHERE user_id = ?';
     const params: any[] = [userId];
     if (unreadOnly) {
       sql += ' AND is_read = 0';
     }
     sql += ' ORDER BY created_at DESC';
-    const rows = db.prepare(sql).all(...params) as any[];
+    const rows = await db.prepare(sql).all(...params) as any[];
     return rows.map(rowToNotification);
   },
-  getById(id: string) {
-    const row = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id) as any | undefined;
+  async getById(id: string, userId: string) {
+    const row = await db.prepare('SELECT * FROM notifications WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
     return row ? rowToNotification(row) : undefined;
   },
-  create(userId: string, data: {
+  async create(userId: string, data: {
     type: 'over_budget' | 'recurring_generated' | 'system';
     title: string;
     message: string;
@@ -44,27 +44,27 @@ export const notificationsRepository = {
       INSERT INTO notifications (id, user_id, type, title, message, is_read, related_entity_type, related_entity_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
     `);
-    stmt.run(
+    await stmt.run(
       id, userId, data.type, data.title, data.message,
       data.related_entity_type ?? null, data.related_entity_id ?? null,
       now, now
     );
-    return this.getById(id)!;
+    return (await this.getById(id, userId))!;
   },
-  markRead(id: string) {
+  async markRead(id: string, userId: string) {
     const now = new Date().toISOString();
-    const result = db.prepare('UPDATE notifications SET is_read = 1, updated_at = ? WHERE id = ?')
-      .run(now, id);
+    const result = await db.prepare('UPDATE notifications SET is_read = 1, updated_at = ? WHERE id = ? AND user_id = ?')
+      .run(now, id, userId);
     return result.changes > 0;
   },
-  markAllRead(userId: string) {
+  async markAllRead(userId: string) {
     const now = new Date().toISOString();
-    const result = db.prepare('UPDATE notifications SET is_read = 1, updated_at = ? WHERE user_id = ? AND is_read = 0')
+    const result = await db.prepare('UPDATE notifications SET is_read = 1, updated_at = ? WHERE user_id = ? AND is_read = 0')
       .run(now, userId);
     return result.changes;
   },
-  delete(id: string) {
-    const result = db.prepare('DELETE FROM notifications WHERE id = ?').run(id);
+  async delete(id: string, userId: string) {
+    const result = await db.prepare('DELETE FROM notifications WHERE id = ? AND user_id = ?').run(id, userId);
     return result.changes > 0;
   },
 };

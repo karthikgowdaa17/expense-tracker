@@ -1,6 +1,6 @@
-import { db } from '../persistence/db.js';
-import type { RecurringTransactionInput } from '../validation/schemas.js';
-import { v4 as uuidv4 } from 'uuid';
+import { db } from '../db';
+import type { RecurringTransactionInput } from '../validation/schemas';
+import { randomUUID as uuidv4 } from 'node:crypto';
 
 function rowToRec(row: any) {
   return {
@@ -26,15 +26,15 @@ function rowToRec(row: any) {
 }
 
 export const recurringTransactionsRepository = {
-  listByUser(userId: string) {
-    const rows = db.prepare('SELECT * FROM recurring_transactions WHERE user_id = ? ORDER BY created_at DESC').all(userId) as any[];
+  async listByUser(userId: string) {
+    const rows = await db.prepare('SELECT * FROM recurring_transactions WHERE user_id = ? ORDER BY created_at DESC').all(userId) as any[];
     return rows.map(rowToRec);
   },
-  getById(id: string) {
-    const row = db.prepare('SELECT * FROM recurring_transactions WHERE id = ?').get(id) as any | undefined;
+  async getById(id: string, userId: string) {
+    const row = await db.prepare('SELECT * FROM recurring_transactions WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
     return row ? rowToRec(row) : undefined;
   },
-  create(userId: string, data: RecurringTransactionInput) {
+  async create(userId: string, data: RecurringTransactionInput) {
     const id = uuidv4();
     const now = new Date().toISOString();
     const stmt = db.prepare(`
@@ -42,14 +42,14 @@ export const recurringTransactionsRepository = {
         frequency, start_date, end_date, payment_method, account, day_of_month, day_of_week, is_active, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stmt.run(
+    await stmt.run(
       id, userId, data.name, data.amount, data.category, data.subcategory ?? null, data.description ?? null,
       data.frequency, data.start_date, data.end_date ?? null, data.payment_method, data.account,
       data.day_of_month ?? null, data.day_of_week ?? null, data.is_active ? 1 : 0, now, now
     );
-    return this.getById(id)!;
+    return (await this.getById(id, userId))!;
   },
-  update(id: string, data: Partial<RecurringTransactionInput>) {
+  async update(id: string, userId: string, data: Partial<RecurringTransactionInput>) {
     const sets: string[] = [];
     const params: any[] = [];
     const allowed = ['name','amount','category','subcategory','description','frequency','start_date','end_date','payment_method','account','day_of_month','day_of_week','is_active','last_generated'];
@@ -59,22 +59,22 @@ export const recurringTransactionsRepository = {
         params.push((data as any)[key]);
       }
     }
-    if (!sets.length) return this.getById(id);
+    if (!sets.length) return await this.getById(id, userId);
     sets.push('updated_at = ?');
     params.push(new Date().toISOString());
-    params.push(id);
-    db.prepare(`UPDATE recurring_transactions SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    return this.getById(id);
+    params.push(id, userId);
+    await db.prepare(`UPDATE recurring_transactions SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).run(...params);
+    return await this.getById(id, userId);
   },
-  delete(id: string) {
-    const result = db.prepare('DELETE FROM recurring_transactions WHERE id = ?').run(id);
+  async delete(id: string, userId: string) {
+    const result = await db.prepare('DELETE FROM recurring_transactions WHERE id = ? AND user_id = ?').run(id, userId);
     return result.changes > 0;
   },
-  toggleActive(id: string) {
-    const row = db.prepare('SELECT is_active FROM recurring_transactions WHERE id = ?').get(id) as any | undefined;
+  async toggleActive(id: string, userId: string) {
+    const row = await db.prepare('SELECT is_active FROM recurring_transactions WHERE id = ? AND user_id = ?').get(id, userId) as any | undefined;
     if (!row) return undefined;
     const newVal = row.is_active ? 0 : 1;
-    db.prepare('UPDATE recurring_transactions SET is_active = ?, updated_at = ? WHERE id = ?').run(newVal, new Date().toISOString(), id);
-    return this.getById(id);
+    await db.prepare('UPDATE recurring_transactions SET is_active = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(newVal, new Date().toISOString(), id, userId);
+    return await this.getById(id, userId);
   },
 };

@@ -1,13 +1,13 @@
-import { db } from '../persistence/db.js';
-import type { ProfileInput } from '../validation/schemas.js';
+import { db } from '../db';
+import type { ProfileInput } from '../validation/schemas';
 
 export const profilesRepository = {
-  getById(id: string) {
-    return db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as any | undefined;
+  async getById(id: string) {
+    return await db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as any | undefined;
   },
-  upsert(id: string, data: ProfileInput) {
+  async upsert(id: string, data: ProfileInput) {
     const now = new Date().toISOString();
-    const existing = this.getById(id);
+    const existing = await this.getById(id);
     if (existing) {
       const stmt = db.prepare(`
         UPDATE profiles SET
@@ -19,7 +19,7 @@ export const profilesRepository = {
           updated_at = ?
         WHERE id = ?
       `);
-      stmt.run(
+      await stmt.run(
         data.full_name ?? null,
         data.avatar_url ?? null,
         data.currency ?? 'INR',
@@ -33,7 +33,7 @@ export const profilesRepository = {
         INSERT INTO profiles (id, full_name, avatar_url, currency, theme, financial_year_start_month, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
-      stmt.run(
+      await stmt.run(
         id,
         data.full_name ?? null,
         data.avatar_url ?? null,
@@ -44,6 +44,6 @@ export const profilesRepository = {
         now
       );
     }
-    return this.getById(id);
+    return await this.getById(id);
   },
 };

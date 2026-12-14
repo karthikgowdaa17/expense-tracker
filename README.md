@@ -1,6 +1,6 @@
 # Expense Tracker
 
-A modern, full‑stack personal finance dashboard built with **Next.js 16**, **React 19**, **Tailwind CSS**, and **Supabase**. Track income, expenses, budgets, and recurring transactions with interactive charts and a clean, responsive UI.
+A modern, full‑stack personal finance dashboard built with **Next.js 16**, **React 19**, **Tailwind CSS**, and **Turso**. Track income, expenses, budgets, and recurring transactions with interactive charts and a clean, responsive UI.
 
 ---
 
@@ -14,7 +14,7 @@ A modern, full‑stack personal finance dashboard built with **Next.js 16**, **R
 
 | Area | What works today |
 |------|------------------|
-| **Authentication** | Email/password sign‑up & sign‑in via Supabase Auth (protected routes, session persistence). |
+| **Authentication** | Email/password sign‑up & sign‑in with JWT access + refresh tokens (protected routes, session persistence). |
 | **Dashboard** | Monthly overview, net‑worth cards, recent transactions, category breakdown charts. |
 | **Expense & Income Tracking** | Add, edit, delete transactions; choose category, account, payment method, notes. |
 | **Transactions** | Paginated, filterable list with search, date range, type, category, account. |
@@ -24,7 +24,7 @@ A modern, full‑stack personal finance dashboard built with **Next.js 16**, **R
 | **Analytics / Charts** | Recharts‑powered line & bar charts for income vs expense, savings rate, category trends. |
 | **Profile / Settings** | Editable profile (name, avatar URL), theme (light/dark/system), currency, financial‑year start month. |
 | **Currency & Financial‑Year** | Multi‑currency support (INR, USD, EUR, GBP) and configurable fiscal year start. |
-| **Data Persistence** | All data stored in Supabase (PostgreSQL) with Row‑Level Security. |
+| **Data Persistence** | All data stored in SQLite: Turso in production, a local file in development. Every query is scoped to the signed‑in user. |
 
 
 ---
@@ -37,7 +37,7 @@ A modern, full‑stack personal finance dashboard built with **Next.js 16**, **R
 | **Styling** | Tailwind CSS 4, Radix UI primitives, `clsx` / `tailwind-merge` |
 | **State & Forms** | React Hook Form + Zod, Zustand (global UI state) |
 | **Charts** | Recharts |
-| **Auth & DB** | Supabase (`@supabase/ssr`, `@supabase/supabase-js`) |
+| **Auth & DB** | Custom JWT auth, Turso / libSQL (`@libsql/client`) |
 | **Date handling** | date‑fns |
 | **Icons** | Lucide React |
 | **Notifications** | Sonner (toast) |
@@ -60,23 +60,25 @@ src/
 │  │  ├─ analytics/         # Charts & insights
 │  │  ├─ settings/          # Profile, preferences, data tools
 │  │  └─ layout.tsx         # Sidebar + header wrapper
-│  ├─ auth/                 # Login / signup / callback
+│  ├─ api/[...path]/        # All API requests → handlers in src/server
+│  ├─ auth/                 # Login / signup / password reset / verify email
 │  └─ layout.tsx            # Root layout, ProvidersWrapper
 ├─ components/
 │  ├─ ui/                   # Radix‑based reusable UI primitives
 │  ├─ dashboard/            # Dashboard‑specific widgets
 │  ├─ layout/               # Header, Sidebar, DashboardLayout
-│  └─ providers-wrapper.tsx # ThemeProvider, SupabaseProvider, Toaster
+│  └─ providers-wrapper.tsx # ThemeProvider, AuthProvider, Toaster
 ├─ lib/
-│  ├─ supabase/             # Client & server Supabase helpers
+│  ├─ api/                  # Browser-side API client
 │  └─ calculation-engine.ts # Aggregations, metrics, chart data prep
+├─ server/                 # API: routes, repositories, migrations, Turso client
 ├─ utils/
 │  ├─ currency.ts           # Formatting, conversion helpers
 │  └─ date.ts               # Fiscal‑year, range utilities
 └─ types/
    └─ index.ts              # Shared TypeScript interfaces
-supabase/
-└─ schema.sql               # Full DB schema (tables, RLS, triggers)
+server/data/               # Local development database (SQLite)
+supabase/                  # Old Supabase schema (no longer used)
 ```
 
 ---
@@ -84,38 +86,19 @@ supabase/
 ## Getting Started
 
 ### Prerequisites
-- Node.js ≥ 20
-- A Supabase project (free tier works)
+- Node.js ≥ 22
 
-### Installation
+### Run locally
 ```bash
-# 1. Clone the repo
-git clone https://github.com/FINISHER360/expense-tracker.git
-cd expense-tracker
-
-# 2. Install dependencies
-npm install   # or pnpm install / yarn install
-
-# 3. Create environment file
-touch .env.local
-# Edit .env.local with your Supabase credentials (see below)
-```
-
-### Environment Variables
-Create a `.env.local` file (never commit it) with the following keys:
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=your-project-url
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key
-```
-
-> **Security note:** `.env.local` is git‑ignored. Do **not** expose real keys in the repository or CI logs.
-
-### Run the development server
-```bash
+npm install
 npm run dev
 ```
-Open http://localhost:3000 – you’ll land on the login page; create an account to explore the dashboard.
+Open http://localhost:3000 and create an account.
+
+The frontend and the API run together in this one Next.js app (the API lives in
+`src/app/api/[...path]/route.ts` and `src/server/`). Locally, no setup is needed:
+with no `TURSO_DATABASE_URL` set, data is stored in the SQLite file
+`server/data/expense-tracker.db`. Database migrations run automatically.
 
 ### Production build
 ```bash
@@ -125,12 +108,30 @@ npm start
 
 ---
 
-## Deployment
+## Deployment (free: Vercel Hobby + Turso)
 
-The project is deployed on **Vercel** and linked to the GitHub repository.  
-Every push to `main` triggers a new preview/production deployment automatically.
+1. **Create a free Turso database** at [turso.tech](https://turso.tech). From its
+   dashboard, copy the database URL (starts with `libsql://`) and create an auth token.
+2. **Add environment variables in Vercel** (Project → Settings → Environment Variables):
 
-*Required Vercel env vars*: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` (add them in the Vercel dashboard → Settings → Environment Variables).
+   | Name | Value |
+   |------|-------|
+   | `TURSO_DATABASE_URL` | the `libsql://…` URL |
+   | `TURSO_AUTH_TOKEN` | the Turso auth token |
+   | `JWT_SECRET` | a long random string, e.g. the output of `openssl rand -hex 32` |
+
+   Remove `NEXT_PUBLIC_API_BASE_URL` if it is set: the API is now on the same site.
+3. **Redeploy.** Tables are created automatically on the first request.
+
+Keep `JWT_SECRET` private and don't change it casually: changing it signs everyone out.
+
+### Recurring transactions
+There is no always-on server, so due recurring transactions are created when the
+app loads your transactions (and from the **Generate** button on the Recurring page).
+
+### Moving existing local data to Turso (optional)
+Turso can create a database from an existing SQLite file; see the Turso docs for
+the current command. Use `server/data/expense-tracker.db` as the source.
 
 ---
 
@@ -141,7 +142,6 @@ Every push to `main` triggers a new preview/production deployment automatically.
 - **Advanced budgeting** – roll‑over, envelope budgeting, alerts via email/push.  
 - **PDF/CSV export** – richer reporting for accountants.  
 - **Mobile‑first PWA** – offline support, installable web app.  
-- **Automated recurring generation** – Supabase pg_cron or Edge Function.  
 - **Unit & integration tests** – Vitest + React Testing Library + Playwright.  
 - **Dark‑mode persistence** – already via `next-themes`, but add system‑sync toggle.  
 
@@ -154,4 +154,4 @@ Every push to `main` triggers a new preview/production deployment automatically.
 
 ---
 
-*Built with ❤️ using Next.js, Supabase, and Tailwind CSS.*
+*Built with ❤️ using Next.js, Turso, and Tailwind CSS.*
